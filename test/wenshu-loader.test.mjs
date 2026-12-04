@@ -403,6 +403,16 @@ test("(h) end-to-end double load of the same day is a stable no-op", async () =>
   assert.deepEqual(s3.snapshot("blocks/"), blocks1); // months rebuilt deterministically (none re-run)
 });
 
+test("(i) a null body in a normal part loads as 正文形态='failed'; a meta part stays 'none'", async () => {
+  const s3 = new LocalS3();
+  await putCrawl(s3, "raw/2025/09/crawl-2025-09-10.jsonl", [crawlRow({ docId: "i-failed", qwContent: null })]);
+  await putCrawl(s3, "raw/2025/09/crawl-2025-09-11-meta1.jsonl", [crawlRow({ docId: "i-meta", qwContent: null })]);
+  const pgc = new FakePG();
+  await load({ s3, bucket: BUCKET, pg: pgc });
+  assert.equal(pgc.judgments.find((r) => r.doc_id === "i-failed").正文形态, "failed");
+  assert.equal(pgc.judgments.find((r) => r.doc_id === "i-meta").正文形态, "none");
+});
+
 test("dry-run counts without mutating PG, bucket, or markers", async () => {
   const s3 = new LocalS3();
   await putCrawl(s3, "raw/2025/09/crawl-2025-09-10.jsonl", [crawlRow({ docId: "x1" }), crawlRow({ docId: "x2" })]);

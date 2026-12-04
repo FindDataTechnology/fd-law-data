@@ -523,6 +523,7 @@ async function runCycle(whyRaw) {
         crawlExit: c.code, killed: c.killed ?? null, durationMs: Date.now() - t0,
         candidates: manifest?.candidates ?? null, emitted: manifest?.emitted ?? null,
         skippedSeen: manifest?.skippedSeen ?? null, errors: manifest?.counts?.errors ?? null,
+        missingText: manifest?.counts?.missingText ?? null,
         truncated: !!manifest?.truncated,
         outcome,
       };
@@ -568,10 +569,14 @@ async function runCycle(whyRaw) {
     if (!spec.day || !run) continue;
     const loaded = run.outcome === "crawled" && !run.truncated && run.loadExit === 0;
     const errors = run.errors ?? 0;
+    // A day with zero-body rows is incomplete even when nothing threw; a
+    // metadata-only run is exempt because it never fetches bodies by design.
+    const missingText = metaOnly ? 0 : (run.missingText ?? 0);
+    const incomplete = errors + missingText;
     if (spec.mopUp) {
       // A mop-up day leaves the list only when it comes back complete, or after a
       // few more tries — a document that never renders must not be chased forever.
-      if (loaded && errors === 0) {
+      if (loaded && incomplete === 0) {
         state.incompleteDays = state.incompleteDays.filter((d) => d !== spec.day);
         delete state.attempts[spec.day];
         log(`mop-up done: ${spec.day} is complete`);
@@ -579,20 +584,20 @@ async function runCycle(whyRaw) {
         state.attempts[spec.day] = (state.attempts[spec.day] ?? 0) + 1;
         if (state.attempts[spec.day] >= MOPUP_MAX_ATTEMPTS) {
           state.incompleteDays = state.incompleteDays.filter((d) => d !== spec.day);
-          log(`mop-up gave up on ${spec.day} after ${state.attempts[spec.day]} attempts (${errors} doc(s) missing) — needs a manual look`);
+          log(`mop-up gave up on ${spec.day} after ${state.attempts[spec.day]} attempts (${incomplete} doc(s) missing) — needs a manual look`);
           delete state.attempts[spec.day];
         }
       }
       continue;
     }
-    if (loaded && errors > 0) {
+    if (loaded && incomplete > 0) {
       state.attempts[spec.day] = (state.attempts[spec.day] ?? 0) + 1;
       if (state.attempts[spec.day] < MAX_DAY_ATTEMPTS) {
-        log(`day ${spec.day} kept for [${spec.workerId}] — ${errors} doc(s) missing, attempt ${state.attempts[spec.day]}/${MAX_DAY_ATTEMPTS}`);
+        log(`day ${spec.day} kept for [${spec.workerId}] — ${incomplete} doc(s) missing, attempt ${state.attempts[spec.day]}/${MAX_DAY_ATTEMPTS}`);
         continue;
       }
       if (!state.incompleteDays.includes(spec.day)) state.incompleteDays.push(spec.day);
-      log(`day ${spec.day} retired after ${state.attempts[spec.day]} attempts with ${errors} doc(s) missing — on the mop-up list`);
+      log(`day ${spec.day} retired after ${state.attempts[spec.day]} attempts with ${incomplete} doc(s) missing — on the mop-up list`);
     }
     if (!loaded) continue;
     delete state.attempts[spec.day];

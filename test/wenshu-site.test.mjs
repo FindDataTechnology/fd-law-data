@@ -2,7 +2,7 @@
 // only the selector/URL consts and the pure helpers are exercised.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { URLS, SELECTORS, DATE_FILTER_FIELD, normalizeSiteDate, extractDocIdFromUrl } from "../lib/wenshu/site.js";
+import { URLS, SELECTORS, DATE_FILTER_FIELD, normalizeSiteDate, extractDocIdFromUrl, fetchDetail } from "../lib/wenshu/site.js";
 
 const HEX32 = "0123456789abcdef0123456789abcdef";
 
@@ -85,4 +85,53 @@ test("SELECTORS: core keys and DATE_FILTER_FIELD are populated", () => {
   assert.ok(Array.isArray(SELECTORS.loginRedirect) && SELECTORS.loginRedirect.length > 0);
   assert.equal(typeof DATE_FILTER_FIELD, "string");
   assert.ok(DATE_FILTER_FIELD.length > 0);
+});
+
+test("fetchDetail: missing body selector throws (empty body is not a silent success)", async () => {
+  const docId = "0123456789abcdef0123456789abcdef";
+  const fakePage = {
+    url: () => `https://wenshu.court.gov.cn/website/wenshu/181107ANFZ0BXSK4/index.html?docId=${docId}`,
+    goto: async () => {},
+    waitForLoadState: async () => {},
+    waitForSelector: async (sel, opts) => {
+      if (sel === SELECTORS.detail.qwContent) {
+        const err = new Error("Timeout");
+        err.name = "TimeoutError";
+        throw err;
+      }
+      // other selectors resolve
+    },
+    locator: (sel) => ({
+      first: () => ({
+        innerHTML: async () => "",
+        innerText: async () => "",
+        isVisible: async () => false,
+      }),
+    }),
+  };
+  await assert.rejects(
+    fetchDetail({ page: fakePage, docId, rateMs: 0 }),
+    /wenshu: empty body/,
+  );
+});
+
+test("fetchDetail: body selector resolves but returns empty HTML throws", async () => {
+  const docId = "0123456789abcdef0123456789abcdef";
+  const fakePage = {
+    url: () => `https://wenshu.court.gov.cn/website/wenshu/181107ANFZ0BXSK4/index.html?docId=${docId}`,
+    goto: async () => {},
+    waitForLoadState: async () => {},
+    waitForSelector: async () => {},
+    locator: (sel) => ({
+      first: () => ({
+        innerHTML: async () => "   ",
+        innerText: async () => "",
+        isVisible: async () => false,
+      }),
+    }),
+  };
+  await assert.rejects(
+    fetchDetail({ page: fakePage, docId, rateMs: 0 }),
+    /wenshu: empty body/,
+  );
 });

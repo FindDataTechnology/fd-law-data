@@ -241,3 +241,27 @@ test("detail fetches are paced ≥ rateMs apart", async () => {
   assert.ok(b - a >= 35, `gap1 ${b - a}ms`);
   assert.ok(c - b >= 35, `gap2 ${c - b}ms`);
 });
+
+test("empty body: row not emitted, error counted, and the doc is re-fetched next run", async () => {
+  const badId = "bad0bad0bad0bad0bad0bad0bad0bad0";
+  const goodId = "900d900d900d900d900d900d900d900d";
+  const s3 = makeFakeS3();
+  const adapter = makeFakeAdapter({ docIds: [badId, goodId] });
+  const inner = adapter.fetchDetail;
+  adapter.fetchDetail = async (docId) => {
+    const detail = await inner(docId);
+    return docId === badId ? { ...detail, qwContent: null } : detail;
+  };
+
+  const first = await crawl(baseOpts(s3, adapter));
+  assert.equal(first.manifest.counts.errors, 1);
+  assert.equal(first.manifest.counts.missingText, 0);
+  assert.deepEqual(first.rows.map((r) => r.docId), [goodId]);
+
+  // A failed doc never enters the seen set, so the next run fetches it again.
+  adapter.calls.fetchDetail.length = 0;
+  const second = await crawl(baseOpts(s3, adapter));
+  assert.deepEqual(adapter.calls.fetchDetail.map((c) => c.docId), [badId]);
+  assert.equal(second.manifest.counts.errors, 1);
+  assert.deepEqual(second.rows.map((r) => r.docId), [goodId]);
+});
