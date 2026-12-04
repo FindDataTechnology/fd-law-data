@@ -57,6 +57,21 @@ test("normalizes required fields and rejects incomplete rows", () => {
   assert.throws(() => normalizeDocumentRow({ ...doc(), content_hash: null }), /missing content_hash/);
 });
 
+test("lifecycle_status fills the status column; repeal/expiry dates ride in metadata", () => {
+  const row = doc({
+    lifecycle_status: "repealed",
+    effective_at: "2010-01-01",
+    repealed_at: "2020-12-31",
+    expiry_at: "2020-12-31",
+  });
+  assert.equal(row.status, "repealed");
+  assert.equal(row.metadata.repealed_at, "2020-12-31");
+  assert.equal(row.metadata.expiry_at, "2020-12-31");
+  // Unknown stays unknown; a legacy adapter that only set status still loads.
+  assert.equal(doc({ lifecycle_status: "unknown" }).status, "unknown");
+  assert.equal(doc({ status: "有效" }).status, "有效");
+});
+
 test("first load inserts; unchanged reload skips without SQL writes", async () => {
   const first = fakeClient();
   const firstResult = await loadLegalDocuments(first, [doc()]);
