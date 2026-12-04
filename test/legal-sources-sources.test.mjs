@@ -16,6 +16,7 @@ import {
   parseCcdiDetailPage,
 } from "../lib/legal-sources/sources/ccdi-supervisory.js";
 import { docxToText } from "../lib/docxtext.js";
+import { classifyLifecycleStatus, normalizeLifecycle } from "../lib/legal-sources/lifecycle.js";
 import { SOURCE_ADAPTERS } from "../lib/legal-sources/sources/index.js";
 import { crawlLegalSource } from "../lib/legal-sources/runtime.js";
 import { LocalS3 } from "./fixtures/local-s3.mjs";
@@ -148,7 +149,11 @@ test("gov rules gateway enumerates regulations and maps metadata", async () => {
 
   const detail = await govRulesAdapter.detail(page.entries[0]);
   assert.equal(detail.document.title, "XX管理办法");
-  assert.equal(detail.document.status, "现行有效");
+  // The gateway carries no validity field, so the honest answer is unknown —
+  // never a synthesized "现行有效".
+  assert.equal(detail.document.lifecycle_status, "unknown");
+  assert.equal(detail.document.effective_at, null);
+  assert.notEqual(detail.document.lifecycle_status, "有效");
   assert.equal(detail.document.metadata.document_no, "令第15号");
   assert.equal(detail.document.metadata.department, "国家卫生健康委员会");
   assert.equal(detail.document.content, "第一条 为了规范管理。");
@@ -595,6 +600,73 @@ function htmlResponse(body, { status = 200, contentType = "text/html; charset=ut
     ),
   };
 }
+
+test("lifecycle classifier is a closed vocabulary, never defaulting to effective", () => {
+  assert.equal(classifyLifecycleStatus("现行有效"), "effective");
+  assert.equal(classifyLifecycleStatus("失效"), "repealed");
+  assert.equal(classifyLifecycleStatus("已废止"), "repealed");
+  assert.equal(classifyLifecycleStatus("尚未生效"), "pending");
+  assert.equal(classifyLifecycleStatus("未生效"), "pending");
+  assert.equal(classifyLifecycleStatus("有效"), "effective");
+  assert.equal(classifyLifecycleStatus(null), "unknown");
+  assert.equal(classifyLifecycleStatus(""), "unknown");
+  assert.equal(classifyLifecycleStatus("历史版本"), "unknown");
+  // A repeal label must never be read as effective just because it contains 效.
+  assert.notEqual(classifyLifecycleStatus("已失效"), "effective");
+  const life = normalizeLifecycle({ status: "废止", repealed_at: "2020-12-31" });
+  assert.equal(life.lifecycle_status, "repealed");
+  assert.equal(life.repealed_at, "2020-12-31");
+  assert.equal(life.effective_at, null);
+});
+
+test("party regulation keeps a repealed document repealed, not 有效", async () => {
+  const routes = {
+    "https://www.12371.cn/special/dnfg/tl/": arrayPage("https://www.12371.cn/2023/01/01/ARTIrep.shtml", "已废止条例"),
+  };
+  const page = await partyRegulationAdapter.list({ category: "regulations" }, urlHelper(routes));
+  const detailHtml = `<h1>已废止条例</h1>
+    <table>
+      <tr><th>有效性</th><td>废止</td></tr>
+      <tr><th>施行日期</th><td>2010-01-01</td></tr>
+      <tr><th>废止日期</th><td>2020-12-31</td></tr>
+    </table>
+    <p>第一条 为了规范管理。</p>`;
+  const detail = await partyRegulationAdapter.detail(page.entries[0], htmlHelper(detailHtml));
+  assert.equal(detail.document.lifecycle_status, "repealed");
+  assert.notEqual(detail.document.lifecycle_status, "有效");
+  assert.ok(detail.document.repealed_at, "源数据含废止日期时必须保留");
+  assert.match(detail.document.repealed_at, /^2020-12-31/);
+  assert.match(detail.document.effective_at, /^2010-01-01/);
+});
+
+test("party regulation without a validity label lands as unknown", async () => {
+  const routes = {
+    "https://www.12371.cn/special/dnfg/tl/": arrayPage("https://www.12371.cn/2023/01/02/ARTIunk.shtml", "无标注条例"),
+  };
+  const page = await partyRegulationAdapter.list({ category: "regulations" }, urlHelper(routes));
+  const detailHtml = `<h1>无标注条例</h1>
+    <table><tr><th>发布日期</th><td>2023-01-02</td></tr></table>
+    <p>第一条 为了规范管理。</p>`;
+  const detail = await partyRegulationAdapter.detail(page.entries[0], htmlHelper(detailHtml));
+  assert.equal(detail.document.lifecycle_status, "unknown");
+  assert.equal(detail.document.effective_at, null);
+  assert.equal(detail.document.repealed_at, null);
+});
+
+test("rmfyalk detail maps cpws_al_status into the lifecycle vocabulary", async () => {
+  const entry = { source_id: "指导案例9号", title: "指导案例9号", url: "https://rmfyalk.court.gov.cn/view/content.html?id=9" };
+  const build = (status) => ({
+    code: "0",
+    data: { data: { cpws_al_title: "指导案例9号", cpws_al_no: "指导案例9号", cpws_al_status: status, cpws_al_cpyz: "要点" } },
+  });
+  const effective = await rmfyalkAdapter.detail(entry, jsonHelper(build("01")));
+  assert.equal(effective.document.lifecycle_status, "effective");
+  const repealed = await rmfyalkAdapter.detail(entry, jsonHelper(build("02")));
+  assert.equal(repealed.document.lifecycle_status, "repealed");
+  assert.notEqual(repealed.document.lifecycle_status, "有效");
+  const missing = await rmfyalkAdapter.detail(entry, jsonHelper({ code: "0", data: { data: { cpws_al_title: "指导案例9号", cpws_al_cpyz: "要点" } } }));
+  assert.equal(missing.document.lifecycle_status, "unknown");
+});
 
 function jsonHelper(json) {
   return {
